@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Automatic Window Blinds HC</title>
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  /* Largest possible size, no stretching, no cropping (letterboxed if the window isn't 16:9) */
+  video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+  }
+</style>
+</head>
+<body>
+
+<video id="v" src="autoblind_hc.mp4" preload="auto" playsinline
+       disablepictureinpicture disableremoteplayback></video>
+
+<script>
+/* ============================ CONFIG ============================ */
+
+const VIDEO_FPS = 30;
+const UNIT = 45;               // all numbers below are multiples of this many frames
+
+/*
+  Slides, in order. Numbers are in units of 45 frames.
+    3        -> static slide: video pauses at frame 3 * 45 = 135
+    [5, 2]   -> looping slide: starts at frame 5 * 45 = 225 and loops the next
+                2 * 45 = 90 frames until you click
+  The first entry is the slide shown when the page opens (normally 0).
+  The LAST entry should be where the final 45-frame outro begins: a click there plays
+  to the end of the video and holds on the last frame. A click after that restarts.
+  (A 3:24 video at 30 fps is 6120 frames = 136 units, so the last slide would be 135.)
+*/
+const SLIDES_RAW = [
+  0,          // static
+  5,          // static
+  7,     // looping, 90 frames
+  [9,4],         // static
+  16,
+  18,
+  [21,2],
+  [25,2],
+  [29,2],
+  [33,2],
+  [37,2],
+  [41,2],
+  [45,2],
+  49,
+  54,
+  56,
+  58,
+  59,
+  61,
+  62,
+  [64,2],
+  67,
+  70,
+  76,
+  79,
+  80,
+  83,
+  84,
+  85,
+  //87,
+  89,
+  93,
+  94,
+  96,
+  99,
+  100,
+  102,
+  103,
+  104,
+  105,
+  107,
+  108,
+  109,
+  122,
+  126,
+  130       // final slide
+];
+
+/*
+  Looping: how many frames before the loop's end the jump back is triggered.
+  1 = jump when the loop's last frame is on screen (normally hides the seek).
+  If you see a one-frame flash of the next frame at the loop point, try 2.
+  If you see the loop's last frame cut short, try 0.
+*/
+const LOOP_EARLY_FRAMES = 1;
+
+const HIDE_CURSOR_AFTER_MS = 2000;
+
+/* ============================ SETUP ============================ */
+
+const FP = 1 / VIDEO_FPS;
+
+const slides = SLIDES_RAW.map(s => {
+  const at = typeof s === 'number' ? s : s[0];
+  const len = typeof s === 'number' ? 0 : s[1];
+  return {
+    loop: len > 0,
+    time: at * UNIT * FP,                 // slide start, seconds
+    loopEnd: (at + len) * UNIT * FP       // end of loop range (only used if looping)
+  };
+});
+
+slides.forEach((s, i) => {
+  const n = slides[i + 1];
+  const minNext = s.loop ? s.loopEnd : s.time;
+  if (n && n.time <= minNext + 1e-6) {
+    console.warn(`Slide ${i + 1} starts before slide ${i} (or its loop) ends. Check SLIDES_RAW.`);
+  }
+});
+
+const v = document.getElementById('v');
+
+let idx = 0;              // current slide (or the slide being left while playing)
+let mode = 'paused';      // 'paused' | 'looping' | 'playing' | 'ended'
+let blocked = false;      // autoplay was refused by the browser
+
+/* ============================ HELPERS ============================ */
+
+// +half a frame so the seek lands on the intended frame, not the one before it
+function seekTo(t) { v.currentTime = t + FP / 2; }
+
+function play() {
+  const p = v.play();
+  if (p && p.catch) p.catch(() => { blocked = true; });
+}
+
+function goTo(i) {
+  idx = i;
+  const s = slides[i];
+  v.pause();
+  seekTo(s.time);
+  if (s.loop) { mode = 'looping'; play(); }
+  else { mode = 'paused'; }
+}
+
+function arrive(i) {
+  idx = i;
+  const s = slides[i];
+  if (s.loop) {
+    mode = 'looping';          // already on its first frame, just keep playing
+  } else {
+    v.pause();
+    seekTo(s.time);            // snap to the exact frame in case playback ran slightly past it
+    mode = 'paused';
+  }
+}
+
+/* ============================ NAVIGATION ============================ */
+
+function forward() {
+  if (blocked) { blocked = false; play(); return; }
+  switch (mode) {
+    case 'paused':
+    case 'looping':
+      mode = 'playing';        // a running loop finishes its current pass, then play continues
+      play();
+      break;
+    case 'ended':
+      goTo(0);
+      break;
+    case 'playing':
+      break;                   // clicks during a transition are ignored
+  }
+}
+
+function back() {
+  if (blocked) { blocked = false; play(); return; }
+  switch (mode) {
+    case 'paused':
+    case 'looping':
+      if (idx > 0) goTo(idx - 1);
+      break;
+    case 'playing':
+      goTo(idx);               // back to the slide we were leaving
+      break;
+    case 'ended':
+      goTo(slides.length - 1);
+      break;
+  }
+}
+
+/* ============================ FRAME WATCHER ============================ */
+
+function tick(t) {
+  if (v.seeking) return;
+  const s = slides[idx];
+
+  if (mode === 'looping') {
+    if (t >= s.loopEnd - FP * (LOOP_EARLY_FRAMES + 0.5)) {
+      seekTo(s.time);
+    }
+  } else if (mode === 'playing') {
+    const next = slides[idx + 1];
+    if (next && t >= next.time - FP / 2) arrive(idx + 1);
+  }
+}
+
+const hasRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+
+function frameLoop(now, meta) {
+  tick(meta ? meta.mediaTime : v.currentTime);
+  if (hasRVFC) v.requestVideoFrameCallback(frameLoop);
+  else requestAnimationFrame(frameLoop);
+}
+
+v.addEventListener('ended', () => {
+  if (mode === 'looping') {    // a loop that reaches the very end of the file
+    seekTo(slides[idx].time);
+    play();
+  } else {
+    mode = 'ended';            // video stays on its last frame
+  }
+});
+
+/* ============================ INPUT ============================ */
+
+window.addEventListener('mousedown', e => {
+  if (e.button === 0) forward();
+  else if (e.button === 2) back();
+});
+window.addEventListener('contextmenu', e => e.preventDefault());
+
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); forward(); }
+  else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); back(); }
+});
+
+let cursorTimer;
+function wakeCursor() {
+  document.body.style.cursor = '';
+  clearTimeout(cursorTimer);
+  cursorTimer = setTimeout(() => { document.body.style.cursor = 'none'; }, HIDE_CURSOR_AFTER_MS);
+}
+window.addEventListener('mousemove', wakeCursor);
+wakeCursor();
+
+/* ============================ START ============================ */
+
+function init() {
+  goTo(0);
+  if (hasRVFC) v.requestVideoFrameCallback(frameLoop);
+  else requestAnimationFrame(frameLoop);
+}
+
+if (v.readyState >= 1) init();
+else v.addEventListener('loadedmetadata', init, { once: true });
+</script>
+</body>
+</html>
